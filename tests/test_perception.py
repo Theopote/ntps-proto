@@ -44,3 +44,11 @@ def test_label_free_pipeline_on_separated_discs():
     e1 = np.linalg.norm(tr.pos - truth, axis=-1).max()
     e2 = np.linalg.norm(tr.pos[:, ::-1] - truth, axis=-1).max()
     assert min(e1, e2) < 0.1 and tr.pos.shape[1] == 2
+
+
+def test_tracking_robust_to_heavy_noise():
+    """噪声自适应阈值：σ=0.03 时不应出现虚假轨迹，误差 < 0.1 px。"""
+    ep = DiscCollisionEnv(DiscCollisionConfig(noise_std=0.03)).rollout(4)
+    tr = extract_trajectories(ep.frames, ep.dt, ColorChannelSegmenter())
+    assert tr.pos.shape[1] == 2
+    assert tracking_error_px(ep, tr)["rmse_px"] < 0.1

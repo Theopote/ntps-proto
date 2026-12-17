@@ -1,0 +1,6 @@
+# python -m ntps.experiments.m3_event_detection --config configs/m3.yaml
+# 协议：图参数 (temporal_edges=True, k=4) 在开发种子 0-7 选定；报告数字请用 100+/300+/500+ 等未用于选参的种子
+seed: 100
+resolution: 256
+noise: 0.03
+episodes: 24
