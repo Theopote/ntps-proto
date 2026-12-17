@@ -1,0 +1,20 @@
+[project]
+name = "ntps-proto"
+version = "0.1.0"
+description = "NTPS 研究原型：M0 模拟器 / M1 感知层 / M2 SINDy 基线"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "scipy>=1.11", "pyyaml>=6.0"]
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.8", "pillow>=10"]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["ntps*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

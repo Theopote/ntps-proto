@@ -1,0 +1,12 @@
+# python -m ntps.experiments.m2_sindy_baseline --config configs/m2_baseline.yaml
+seed: 0
+resolution: 256
+noise: 0.0
+episodes: 30            # 碰撞回合数
+pendulum_episodes: 8
+pendulum_threshold: 0.5 # STLSQ 阈值（原始量纲，单位 s^-2）
+disc_collision:
+  masses: [1.0, 2.5]    # 隐藏质量（评估用，发现算法不可见）
+pendulum:
+  g: 9.806
+  length: 1.0
