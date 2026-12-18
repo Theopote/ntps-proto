@@ -37,3 +37,41 @@ def peak_stat(score: np.ndarray) -> float:
     med = np.median(s)
     mad = np.median(np.abs(s - med)) * 1.4826 + 1e-12
     return float((s.max() - med) / mad)
+
+
+# ---------------------------------------------------------------- 多事件
+def match_frames(est, true, tol: int) -> tuple[int, list[int]]:
+    """估计事件帧与真实事件帧做一对一贪心匹配（按偏差升序）。返回 (匹配数, 各匹配的 |偏差|)。"""
+    est, true = list(est), list(true)
+    pairs = sorted((abs(e - t), i, j) for i, e in enumerate(est) for j, t in enumerate(true) if abs(e - t) <= tol)
+    used_e, used_t, offs = set(), set(), []
+    for d, i, j in pairs:
+        if i in used_e or j in used_t:
+            continue
+        used_e.add(i); used_t.add(j); offs.append(int(d))
+    return len(offs), offs
+
+
+def topk_peaks(score: np.ndarray, k: int, trim: int, min_dist: int = 6) -> list[int]:
+    """裁掉首尾 trim 帧后取得分最高的 k 个局部峰（阈值无关；k 取真实事件数）。"""
+    from scipy.signal import find_peaks
+    s = np.asarray(score, float).copy()
+    s[:trim] = s[-trim:] = s.min() - 1.0
+    pk, _ = find_peaks(s, distance=min_dist)
+    pk = pk[(pk >= trim) & (pk < len(s) - trim)]
+    return sorted(pk[np.argsort(s[pk])[::-1][:k]].tolist())
+
+
+def boundaries_from_cuts(cut: np.ndarray, max_span: int = 2, merge: int = 3) -> list[float]:
+    """由手术割掉的边推断事件位置：只取时间相邻（|i−j|≤max_span）的割边，取较早帧，
+    相距 ≤ merge 的合并为一个事件（取均值）。"""
+    if len(cut) == 0:
+        return []
+    fr = sorted(int(min(i, j)) for i, j, _ in cut if abs(int(i) - int(j)) <= max_span)
+    groups: list[list[int]] = []
+    for f in fr:
+        if groups and f - groups[-1][-1] <= merge:
+            groups[-1].append(f)
+        else:
+            groups.append([f])
+    return [float(np.mean(g)) for g in groups]

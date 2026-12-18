@@ -33,5 +33,10 @@ class RunLogger:
         self.metrics.update(kw)
         (self.dir / "metrics.json").write_text(json.dumps(self.metrics, indent=2, default=_default, ensure_ascii=False))
 
+    def log_episode(self, rec: dict) -> None:
+        """逐回合记录（jsonl），供 aggregate 跨多次运行合并并做置信区间。"""
+        with open(self.dir / "per_episode.jsonl", "a") as f:
+            f.write(json.dumps(rec, default=_default, ensure_ascii=False) + "\n")
+
     def save_fig(self, fig, name: str) -> None:
         fig.savefig(self.dir / name, dpi=120, bbox_inches="tight")

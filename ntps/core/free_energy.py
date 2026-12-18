@@ -39,3 +39,11 @@ def free_energy_series(pos: np.ndarray, m: int = 5, order: int = 2,
         s2 = max(float(np.median(hist)), floor)
         F[t] = 0.5 * e2[t] / s2
     return F
+
+
+def refine_onset(F: np.ndarray, peak: int, back: int = 6, frac: float = 0.05) -> int:
+    """把峰值帧回溯到“首次出现惊喜”的起始帧：[peak−back, peak] 内第一个 F ≥ frac·F[peak] 的帧。
+    因果预测器遇到速度跳变后残差会继续增大（外推放大），峰值系统性地晚于事件，起始帧才是合理的事件时刻。"""
+    lo = max(peak - back, 0)
+    idx = np.where(F[lo: peak + 1] >= frac * F[peak])[0]
+    return lo + int(idx[0]) if len(idx) else peak

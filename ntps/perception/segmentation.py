@@ -28,11 +28,13 @@ class Segmenter(Protocol):
 
 class ColorChannelSegmenter:
     def __init__(self, threshold: float = 0.04, min_area: float = 1.0,
-                 amplitude: float = ENTITY_AMPLITUDE, noise_k: float = 3.0):
+                 amplitude: float = ENTITY_AMPLITUDE, noise_k: float = 5.5,
+                 noise_pct: float = 90.0):
         self.threshold = threshold
         self.min_area = min_area
         self.amplitude = amplitude
-        self.noise_k = noise_k          # 自适应阈值 = max(threshold, noise_k × 背景 99 分位数)；假设目标面积占比 < 1%
+        self.noise_k = noise_k          # 自适应阈值 = max(threshold, noise_k × 背景 noise_pct 分位数) ≈ 7σ
+        self.noise_pct = noise_pct      # 假设目标面积占比 < (100 − noise_pct)%，默认 < 10%
 
     def segment(self, frame: np.ndarray) -> list[Blob]:
         img = _to_float(frame)
@@ -43,8 +45,8 @@ class ColorChannelSegmenter:
         blobs: list[Blob] = []
         for k in range(3):
             cov = (img[..., k] - base) / self.amplitude
-            # cov 经 min(RGB) 相减与 0 截断后是半整流分布，MAD 会低估噪声；改用背景 99 分位数
-            thr = max(self.threshold, self.noise_k * float(np.percentile(cov, 99.0)))
+            # cov 经 min(RGB) 相减与 0 截断后是半整流分布，MAD 会低估噪声；改用背景高分位数
+            thr = max(self.threshold, self.noise_k * float(np.percentile(cov, self.noise_pct)))
             cov[cov < thr] = 0.0
             m = float(cov.sum())
             if m < self.min_area:
