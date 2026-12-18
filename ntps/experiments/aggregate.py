@@ -30,18 +30,19 @@ def fmt(t):
     return f"{t[0]:.3f} [{t[1]:.3f}, {t[2]:.3f}]"
 
 
-def report_detect(recs, baseline: str):
-    C = [r for r in recs if r["kind"] == "collision"]
-    P = [r for r in recs if r["kind"] == "pendulum"]
-    print(f"N_collision={len(C)}  N_pendulum_control={len(P)}  事件数/回合均值={np.mean([r['n_true'] for r in C]):.2f}")
-    print(f"{'检测器':<13}{'召回@K (95%CI)':<26}{'与基线配对差 (95%CI)':<30}{'帧AUC':<10}{'回合AUC碰撞vs单摆 (95%CI)'}")
+def report_detect(recs, baseline: str, pos_kind: str = "collision", neg_kind: str = "pendulum"):
+    C = [r for r in recs if r["kind"] == pos_kind]
+    P = [r for r in recs if r["kind"] == neg_kind]
+    dets = [k[:-len(".recall")] for k in C[0]["m"] if k.endswith(".recall")]
+    print(f"N_{pos_kind}={len(C)}  N_{neg_kind}_control={len(P)}  事件数/回合均值={np.mean([r['n_true'] for r in C]):.2f}")
+    print(f"{'检测器':<18}{'召回@K (95%CI)':<26}{'与基线配对差 (95%CI)':<30}{'帧AUC':<8}{'回合AUC 有事件vs对照 (95%CI)'}")
     base = np.array([r["m"][f"{baseline}.recall"] for r in C])
-    for d in [d for d in DETECTORS if f"{d}.recall" in C[0]["m"]]:
+    for d in dets:
         rec = np.array([r["m"][f"{d}.recall"] for r in C])
         diff = "—" if d == baseline else fmt(paired_diff_ci(rec, base))
-        fa = np.mean([r["m"][f"{d}.frame_auc"] for r in C])
+        fa = np.nanmean([r["m"].get(f"{d}.frame_auc", np.nan) for r in C]) if any(f"{d}.frame_auc" in r["m"] for r in C) else float("nan")
         a = fmt(auc_ci([r["m"][f"{d}.peak_stat"] for r in C], [r["m"][f"{d}.peak_stat"] for r in P])) if P else "n/a"
-        print(f"{d:<13}{fmt(bootstrap_ci(rec)):<26}{diff:<30}{fa:<10.3f}{a}")
+        print(f"{d:<18}{fmt(bootstrap_ci(rec)):<26}{diff:<30}{fa:<8.3f}{a}")
 
 
 def report_surgery(recs):
@@ -79,11 +80,13 @@ def main():
     ap.add_argument("pattern")
     ap.add_argument("--baseline", default="accel")
     ap.add_argument("--surgery", action="store_true")
+    ap.add_argument("--pos-kind", default="collision")
+    ap.add_argument("--neg-kind", default="pendulum")
     a = ap.parse_args()
     recs = load(a.pattern)
     if not recs:
         raise SystemExit("未找到 per_episode.jsonl")
-    report_surgery(recs) if a.surgery else report_detect(recs, a.baseline)
+    report_surgery(recs) if a.surgery else report_detect(recs, a.baseline, a.pos_kind, a.neg_kind)
 
 
 if __name__ == "__main__":

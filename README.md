@@ -19,7 +19,7 @@
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[plot,dev]"          # 或 pip install -r requirements.txt
 
-pytest -q                              # 约 55 秒，28 个测试
+pytest -q                              # 约 55 秒，32 个测试
 python -m ntps.experiments.m0_demo                         # 渲染帧条带
 python -m ntps.experiments.m1_perception_eval              # 跟踪误差
 python -m ntps.experiments.m2_sindy_baseline --config configs/m2_baseline.yaml --plot
@@ -64,6 +64,7 @@ configs/  tests/  docs/
 | 有哪些隐含先验？ | 曲率检测依赖**显式时间相邻边** |
 
 > 目前没有稳健证据表明离散里奇几何优于平凡基线。要证明其价值，需要换到基线会失效的任务上检验；M4 暂缓。
+> 首次尝试（软势场 + 阻尼，`SoftScatterEnv`）因“最近接近”不是可局部化的事件而**无结论**，见 DESIGN §8.3。
 
 > ⚠️ M2 的这些结果**不是“涌现”的证据**：基线使用了颜色通道身份、人工设计的候选函数库（含 `sin`）。
 > 它的作用是给 NTPS 设定下限——几何内核只有在**去掉这些先验后**仍能达到同等精度，才算有价值。
