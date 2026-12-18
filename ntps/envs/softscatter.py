@@ -25,6 +25,9 @@ class SoftScatterConfig:
     masses: tuple[float, float] = (1.0, 2.5)
     strength: float = 0.3              # A；0 = 无相互作用（配对对照）
     softening: float = 0.3             # ε
+    law: str = "coulomb"               # coulomb（幂律族，在 SINDy 函数库内）| yukawa | gaussian（库外）
+    yukawa_range: float = 1.0          # λ
+    gauss_width: float = 1.0           # w
     drag: float = 0.2                  # γ（1/s）
     radius: float = 0.35
     impact_range: tuple[float, float] = (0.5, 1.3)
@@ -38,11 +41,39 @@ class SoftScatterConfig:
     noise_std: float = 0.0
 
 
-def _simulate(x0, v0, m, A, eps, gamma, t_eval):
+def radial_force(r, cfg: "SoftScatterConfig"):
+    """作用在物体 1 上、沿 +d̂ 方向（斥力为正）的力的大小 F(r)，d = x1 − x2。
+    评估代码用它构造真值力曲线；与 ``pair_force`` 的向量形式一致（有测试）。"""
+    r = np.asarray(r, dtype=float)
+    A, eps = cfg.strength, cfg.softening
+    if cfg.law == "coulomb":
+        return A * r / (r ** 2 + eps ** 2) ** 1.5
+    if cfg.law == "yukawa":
+        rs = np.sqrt(r ** 2 + eps ** 2)
+        lam = cfg.yukawa_range
+        return A * (r / rs) * np.exp(-rs / lam) * (1.0 / rs ** 2 + 1.0 / (lam * rs))
+    if cfg.law == "gaussian":
+        w = cfg.gauss_width
+        return A * r * np.exp(-r ** 2 / (2 * w * w)) / (w * w)
+    raise ValueError(f"未知力律: {cfg.law}")
+
+
+def pair_force(d: np.ndarray, cfg: "SoftScatterConfig") -> np.ndarray:
+    r = float(np.linalg.norm(d))
+    if r < 1e-12:
+        return np.zeros(2)
+    return radial_force(r, cfg) * d / r
+
+
+def _simulate(x0, v0, m, cfg: "SoftScatterConfig", t_eval, strength=None):
+    gamma = cfg.drag
+    if strength is not None and strength != cfg.strength:
+        from dataclasses import replace
+        cfg = replace(cfg, strength=strength)
+
     def rhs(_t, y):
         x1, x2, v1, v2 = y[0:2], y[2:4], y[4:6], y[6:8]
-        d = x1 - x2
-        F = A * d / (d @ d + eps * eps) ** 1.5
+        F = pair_force(x1 - x2, cfg)
         return np.concatenate([v1, v2, F / m[0] - gamma * v1, -F / m[1] - gamma * v2])
 
     y0 = np.concatenate([x0[0], x0[1], v0[0], v0[1]])
@@ -78,7 +109,7 @@ class SoftScatterEnv(Environment):
             X0 = -V * t_ca
             x0 = np.stack([X0 - (m[1] / M) * d0, X0 + (m[0] / M) * d0])
             v0 = np.stack([V - (m[1] / M) * w, V + (m[0] / M) * w])
-            pos, _ = _simulate(x0, v0, m, 0.0, c.softening, c.drag, t_eval0)
+            pos, _ = _simulate(x0, v0, m, c, t_eval0, strength=0.0)
             if np.abs(pos).max() < c.arena_half_width - c.radius - 1.0:
                 return m, x0, v0
         raise RuntimeError("初始条件采样失败：请放宽配置")
@@ -90,10 +121,10 @@ class SoftScatterEnv(Environment):
         T = int(round(c.duration * c.fps)) + 1
         dt = 1.0 / c.fps
         t = np.arange(T) * dt
-        pos, vel = _simulate(x0, v0, m, c.strength, c.softening, c.drag, t)
+        pos, vel = _simulate(x0, v0, m, c, t)
         # 最近接近：10× 细网格
         t_f = np.linspace(0.0, t[-1], 10 * (T - 1) + 1)
-        pos_f, _ = _simulate(x0, v0, m, c.strength, c.softening, c.drag, t_f)
+        pos_f, _ = _simulate(x0, v0, m, c, t_f)
         sep = np.linalg.norm(pos_f[:, 0] - pos_f[:, 1], axis=1)
         k = int(np.argmin(sep))
         frames = None
