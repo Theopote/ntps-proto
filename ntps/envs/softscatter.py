@@ -25,7 +25,7 @@ class SoftScatterConfig:
     masses: tuple[float, float] = (1.0, 2.5)
     strength: float = 0.3              # A；0 = 无相互作用（配对对照）
     softening: float = 0.3             # ε
-    law: str = "coulomb"               # coulomb（幂律族，在 SINDy 函数库内）| yukawa | gaussian（库外）
+    law: str = "coulomb"               # coulomb（幂律族）| yukawa | gaussian | exp（A·e^{-r/λ}，不在任何预设函数库内）
     yukawa_range: float = 1.0          # λ
     gauss_width: float = 1.0           # w
     drag: float = 0.2                  # γ（1/s）
@@ -55,6 +55,9 @@ def radial_force(r, cfg: "SoftScatterConfig"):
     if cfg.law == "gaussian":
         w = cfg.gauss_width
         return A * r * np.exp(-r ** 2 / (2 * w * w)) / (w * w)
+    if cfg.law == "exp":                                  # 指数衰减力（λ 复用 yukawa_range）
+        rs = np.sqrt(r ** 2 + eps ** 2)
+        return A * np.exp(-rs / cfg.yukawa_range) * (r / rs)
     raise ValueError(f"未知力律: {cfg.law}")
 
 
@@ -90,9 +93,13 @@ class SoftScatterEnv(Environment):
         hw = self.cfg.arena_half_width
         self.camera = Camera.fit(self.cfg.resolution, -hw, hw, -hw, hw)
 
-    def _initial(self, rng: np.random.Generator):
-        """采样与 strength 无关（保证配对）：用 A=0 的轨迹判定是否留在视野内。"""
+    def _initial(self, rng: np.random.Generator, rel_speed_range=None, impact_range=None, t_ca_range=None):
+        """采样与 strength 无关（保证配对）：用 A=0 的轨迹判定是否留在视野内。
+        三个范围参数可覆盖配置（默认不变；随机数使用顺序与默认完全一致）。"""
         c = self.cfg
+        rel_speed_range = rel_speed_range or c.rel_speed_range
+        impact_range = impact_range or c.impact_range
+        t_ca_range = t_ca_range or c.t_ca_range
         m = np.array(c.masses, dtype=float)
         M = m.sum()
         t_eval0 = np.arange(int(round(c.duration * c.fps)) + 1) / c.fps
@@ -100,9 +107,9 @@ class SoftScatterEnv(Environment):
             ang = rng.uniform(0, 2 * np.pi)
             u = np.array([np.cos(ang), np.sin(ang)])
             up = np.array([-u[1], u[0]])
-            s = rng.uniform(*c.rel_speed_range)
-            b = rng.uniform(*c.impact_range) * rng.choice([-1.0, 1.0])
-            t_ca = rng.uniform(*c.t_ca_range)
+            s = rng.uniform(*rel_speed_range)
+            b = rng.uniform(*impact_range) * rng.choice([-1.0, 1.0])
+            t_ca = rng.uniform(*t_ca_range)
             V = rng.uniform(-c.drift_speed, c.drift_speed, size=2)
             w = -s * u                                   # 相对速度 v2 − v1
             d0 = b * up + s * u * t_ca                   # 相对位置 x2 − x1（无力时 t_ca 达到最近）
@@ -114,11 +121,57 @@ class SoftScatterEnv(Environment):
                 return m, x0, v0
         raise RuntimeError("初始条件采样失败：请放宽配置")
 
-    def rollout(self, seed: int, render: bool = True) -> Episode:
+    # ---- 干预接口（主动实验）：系统可以指定初始条件 ----
+    WIDE = dict(rel_speed_range=(1.0, 2.6), impact_range=(0.02, 1.0), t_ca_range=(1.6, 2.4))
+
+    def sample_ic(self, rng: np.random.Generator, wide: bool = False):
+        """返回 (x0, v0)（世界单位，形状 (2,2)）。wide=True 使用更宽的速度/碰撞参数范围（能探到更小的间距）。"""
+        _, x0, v0 = self._initial(rng, **(self.WIDE if wide else {}))
+        return x0, v0
+
+    def sample_probe_ic(self, rng: np.random.Generator):
+        """“探测”初始条件：高速、近似正碰，用来探到更小的间距（力更强的区域）。
+        回合缩短到 2.4 s 以保证物体始终在视野内。返回 (x0, v0, duration)。"""
         c = self.cfg
+        m = np.array(c.masses, dtype=float)
+        M = m.sum()
+        dur = 2.4
+        t_eval0 = np.arange(int(round(dur * c.fps)) + 1) / c.fps
+        for _ in range(500):
+            ang = rng.uniform(0, 2 * np.pi)
+            u = np.array([np.cos(ang), np.sin(ang)]); up = np.array([-u[1], u[0]])
+            s_ = rng.uniform(1.6, 3.2)
+            b = rng.uniform(0.0, 0.5) * rng.choice([-1.0, 1.0])
+            t_ca = rng.uniform(0.8, 1.1)
+            V = rng.uniform(-c.drift_speed, c.drift_speed, size=2)
+            w = -s_ * u
+            d0 = b * up + s_ * u * t_ca
+            X0 = -V * t_ca
+            x0 = np.stack([X0 - (m[1] / M) * d0, X0 + (m[0] / M) * d0])
+            v0 = np.stack([V - (m[1] / M) * w, V + (m[0] / M) * w])
+            pos, _ = _simulate(x0, v0, m, c, t_eval0, strength=0.0)
+            if np.abs(pos).max() < c.arena_half_width - c.radius - 0.6:
+                return x0, v0, dur
+        raise RuntimeError("探测初始条件采样失败")
+
+    def ic_to_px(self, x0, v0):
+        """世界单位初始条件 -> 像素单位（位置、速度；y 轴翻转）。"""
+        sc = self.camera.scale
+        return self.camera.world_to_px(x0), np.stack([v0[:, 0] * sc, -v0[:, 1] * sc], axis=-1)
+
+    def rollout_ic(self, x0, v0, seed: int = 0, render: bool = True, duration=None) -> Episode:
+        """从指定初始条件做实验（干预）。"""
+        m = np.array(self.cfg.masses, dtype=float)
+        return self._build(m, np.asarray(x0, float), np.asarray(v0, float), seed, render, np.random.default_rng(seed), duration)
+
+    def rollout(self, seed: int, render: bool = True) -> Episode:
         rng = np.random.default_rng(seed)
         m, x0, v0 = self._initial(rng)
-        T = int(round(c.duration * c.fps)) + 1
+        return self._build(m, x0, v0, seed, render, rng)
+
+    def _build(self, m, x0, v0, seed, render, rng, duration=None) -> Episode:
+        c = self.cfg
+        T = int(round((duration or c.duration) * c.fps)) + 1
         dt = 1.0 / c.fps
         t = np.arange(T) * dt
         pos, vel = _simulate(x0, v0, m, c, t)

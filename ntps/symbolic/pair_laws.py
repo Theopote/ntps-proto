@@ -182,3 +182,78 @@ def fit_power_library_subset(s: PairSamples, powers=POWERS, n_folds: int = 4, to
     mk = lambda ck: (lambda r: (np.asarray(r, float)[..., None] ** (1.0 - pw) * ck).sum(-1))
     return RadialLawModel("power_library_subset", np.array(gammas), [mk(coefs[0]), mk(coefs[1])],
                           {"support_body1": supports[0], "support_body2": supports[1], "coef": coefs})
+
+
+# ====================================================================== 扩展基线（M4-b）
+def expanded_basis(r_ref: float):
+    """径向力基函数 g(r)（沿 +d̂ 的幅值），尺度参数相对数据中位半径 r_ref（因此与像素标定无关）。
+    L1 幂律 r^{1−p}；L2 + 汤川型屏蔽 e^{−r/λ}(1/r²+1/(λr))；L3 + 高斯力 r·e^{−r²/2w²}。"""
+    basis = [(f"r^{1 - p}", (lambda r, p=p: r ** (1.0 - p))) for p in POWERS]
+    for k in (0.25, 0.5, 1.0, 2.0):
+        lam = k * r_ref
+        basis.append((f"yukawa(lam={k}r~)", lambda r, lam=lam: np.exp(-r / lam) * (1.0 / r ** 2 + 1.0 / (lam * r))))
+    for k in (0.4, 0.6, 0.8, 1.0, 1.4):
+        w = k * r_ref
+        basis.append((f"gauss(w={k}r~)", lambda r, w=w: r * np.exp(-r ** 2 / (2 * w * w))))
+    return basis
+
+
+def fit_basis_subset(s: PairSamples, basis, n_folds: int = 4, tol: float = 1.05, max_terms: int = 3,
+                     name: str = "basis_subset") -> RadialLawModel:
+    """通用基函数库上的穷举最优子集 + 按回合交叉验证（与 fit_power_library_subset 同一选择规则）。"""
+    from itertools import combinations
+    K = len(basis)
+    dh = s.d / s.r[:, None]
+    G = np.stack([(g(s.r)[:, None] * dh) for _, g in basis], axis=-1)           # (S,2,K)
+    scale = np.sqrt((G ** 2).sum(axis=(0, 1)))
+    scale[scale == 0] = 1.0
+    Gn = G / scale
+    eps = np.unique(s.ep)
+    folds = np.array_split(np.random.default_rng(0).permutation(eps), n_folds)
+    rows_fold = [np.repeat(np.isin(s.ep, f), 2) for f in folds]
+    subsets = [c for k in range(1, max_terms + 1) for c in combinations(range(K), k)]
+    coefs, gammas, supports = [], [], []
+    for b in range(2):
+        y = s.a[:, b].reshape(-1)
+        drag = s.v[:, b].reshape(-1)
+        dn = np.linalg.norm(drag)
+        cols = [Gn[:, :, k].reshape(-1) for k in range(K)]
+        design = lambda sub: np.column_stack([drag / dn] + [cols[k] for k in sub])
+        cvs = np.empty(len(subsets))
+        for i, sub in enumerate(subsets):
+            X = design(sub)
+            err = 0.0
+            for rm in rows_fold:
+                w = np.linalg.lstsq(X[~rm], y[~rm], rcond=None)[0]
+                err += ((y[rm] - X[rm] @ w) ** 2).sum()
+            cvs[i] = err
+        ok = np.where(cvs <= tol * cvs.min())[0]
+        best = min(ok, key=lambda i: (len(subsets[i]), cvs[i]))
+        sub = subsets[best]
+        w = np.linalg.lstsq(design(sub), y, rcond=None)[0]
+        full = np.zeros(K)
+        for k, wk in zip(sub, w[1:]):
+            full[k] = wk / scale[k]
+        gammas.append(-w[0] / dn); coefs.append(full); supports.append([basis[k][0] for k in sub])
+    fs = [(lambda r, c=c: sum(ck * g(np.asarray(r, float)) for ck, (_, g) in zip(c, basis) if ck != 0.0)) for c in coefs]
+    return RadialLawModel(name, np.array(gammas), fs, {"support_body1": supports[0], "support_body2": supports[1]})
+
+
+def fit_expanded_subset(s: PairSamples, **kw) -> RadialLawModel:
+    return fit_basis_subset(s, expanded_basis(float(np.median(s.r))), name="expanded_subset", **kw)
+
+
+def fit_odd_linear(s: PairSamples, n_bins: int = 20, n_iter: int = 15, n_fit: int = 3) -> RadialLawModel:
+    """物理结构先验：规则势 ⇒ 力是奇函数，f(r) = r·h(r²)。
+    数据范围内用非参数曲线；范围内侧（r < 最小分箱中心）用 h 对 u=r² 的**线性外推**（取最内 n_fit 个分箱做直线拟合），
+    而不是像 np.interp 那样取常数。外侧仍取常数。"""
+    base = fit_nonparametric(s, n_bins, n_iter)
+    c = base.info["centers"]
+    funcs = []
+    for prof, f0 in zip(base.info["profiles"], base._f):
+        h = prof / c
+        beta, alpha = np.polyfit(c[:n_fit] ** 2, h[:n_fit], 1)
+        funcs.append(lambda r, f0=f0, a=alpha, b=beta: np.where(np.asarray(r, float) < c[0],
+                                                                 np.asarray(r, float) * (a + b * np.asarray(r, float) ** 2),
+                                                                 f0(r)))
+    return RadialLawModel("odd_linear", base.gamma, funcs, dict(base.info))
