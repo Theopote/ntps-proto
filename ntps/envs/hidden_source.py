@@ -31,16 +31,24 @@ class HiddenSourceConfig:
     fps: float = 60.0
     duration: float = 5.0
     noise_std: float = 0.0
+    # ---- 混杂力（默认关闭，默认行为不变）----
+    pair_strength: float = 0.0         # 可见物体之间的软化库仑斥力强度（等质量 1）
+    wind: float = 0.0                  # 均匀恒定加速度的大小（世界单位/s²），方向由世界种子决定
 
 
-def _simulate(x0, v0, c, kappa, eps, gamma, t_eval):
+def _simulate(x0, v0, c, kappa, eps, gamma, t_eval, wind_vec=None, pair=0.0):
     n = len(x0)
+    w = np.zeros(2) if wind_vec is None else np.asarray(wind_vec, float)
 
     def rhs(_t, y):
         x, v = y[: 2 * n].reshape(n, 2), y[2 * n:].reshape(n, 2)
         rho = x - c
         r2 = (rho ** 2).sum(1) + eps * eps
-        a = -kappa * rho / r2[:, None] ** 1.5 - gamma * v
+        a = -kappa * rho / r2[:, None] ** 1.5 - gamma * v + w
+        if pair != 0.0 and n == 2:
+            d = x[0] - x[1]
+            f = pair * d / (d @ d + eps * eps) ** 1.5
+            a = a + np.stack([f, -f])
         return np.concatenate([v.ravel(), a.ravel()])
 
     sol = solve_ivp(rhs, (0.0, t_eval[-1]), np.concatenate([x0.ravel(), v0.ravel()]),
@@ -57,7 +65,13 @@ class HiddenSourceEnv(Environment):
         hw = self.cfg.arena_half_width
         self.camera = Camera.fit(self.cfg.resolution, -hw, hw, -hw, hw)
 
-    def _initial(self, rng: np.random.Generator, src=None):
+    def _wind_vec(self, seed, world_seed):
+        if self.cfg.wind == 0.0:
+            return np.zeros(2)
+        ang = np.random.default_rng((world_seed if world_seed is not None else seed) + 777).uniform(0, 2 * np.pi)
+        return self.cfg.wind * np.array([np.cos(ang), np.sin(ang)])
+
+    def _initial(self, rng: np.random.Generator, src=None, wind_vec=None):
         """c 与初始条件的采样与 κ 无关（保证配对）：用 κ=0 的直线+阻尼轨迹判定是否留在视野内。"""
         c = self.cfg
         t0 = np.arange(int(round(c.duration * c.fps)) + 1) / c.fps
@@ -68,7 +82,7 @@ class HiddenSourceEnv(Environment):
             sp = rng.uniform(*c.speed_range, size=2)
             ang = rng.uniform(0, 2 * np.pi, size=2)
             v0 = np.stack([sp * np.cos(ang), sp * np.sin(ang)], axis=-1)
-            pos, _ = _simulate(x0, v0, src, 0.0, c.softening, c.drag, t0)
+            pos, _ = _simulate(x0, v0, src, 0.0, c.softening, c.drag, t0, wind_vec, c.pair_strength)
             if np.abs(pos).max() < c.arena_half_width - c.radius - 0.5:
                 return src, x0, v0
         raise RuntimeError("初始条件采样失败")
@@ -79,11 +93,12 @@ class HiddenSourceEnv(Environment):
         src_fixed = None
         if world_seed is not None:
             src_fixed = np.random.default_rng(world_seed).uniform(-c.source_range, c.source_range, size=2)
-        src, x0, v0 = self._initial(rng, src_fixed)
+        wv = self._wind_vec(seed, world_seed)
+        src, x0, v0 = self._initial(rng, src_fixed, wv)
         T = int(round(c.duration * c.fps)) + 1
         dt = 1.0 / c.fps
         t = np.arange(T) * dt
-        pos, vel = _simulate(x0, v0, src, c.kappa, c.softening, c.drag, t)
+        pos, vel = _simulate(x0, v0, src, c.kappa, c.softening, c.drag, t, wv, c.pair_strength)
         frames = None
         if render:
             r_px = c.radius * self.camera.scale
@@ -96,5 +111,5 @@ class HiddenSourceEnv(Environment):
                 frames[i] = to_uint8(canvas, c.noise_std, rng)
         return Episode(env=self.name, dt=dt, t=t,
                        truth={"pos": pos, "vel": vel, "source": src, "kappa": c.kappa,
-                              "source_px": self.camera.world_to_px(src), "has_source": c.kappa > 0},
+                              "source_px": self.camera.world_to_px(src), "has_source": c.kappa > 0, "wind": wv},
                        meta={"seed": seed, "config": asdict(c)}, frames=frames, camera=self.camera)
