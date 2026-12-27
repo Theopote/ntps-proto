@@ -74,15 +74,16 @@ def apex(t: np.ndarray, th: np.ndarray, half: int = 6):
     return float(t_ap), float(np.polyval(c, t_ap - t[k]))
 
 
-def per_arc_kappa(arcs: list[Arc], model: str, gamma: float):
+def per_arc_kappa(arcs: list[Arc], model: str, gamma: float, kappa0: float = 5.0):
     """对每段弧单独拟合 κ（γ 固定、(θ0,ω0) 自由）。返回 (κ_k 数组, 各弧振幅 |θ|max 数组)。
+    kappa0 必须接近真值（κ 过远时每段弧会陷入局部极小，周期不对的 κ 也可能“拟合”一小段）。
     正确的模型应给出与振幅无关的 κ_k；线性模型的 κ_k 会随振幅增大而系统性变小（≈ κ(1−θ²/8)）。"""
     ks, amps = [], []
     for a in arcs:
         def resid(p):
             kk = p[0]
             return _fit_arc(model, kk, gamma, a)[1]
-        r = least_squares(resid, [5.0], bounds=([1e-2], [1e3]), diff_step=1e-3, xtol=1e-8, ftol=1e-8)
+        r = least_squares(resid, [kappa0], bounds=([1e-2], [1e3]), diff_step=1e-3, xtol=1e-8, ftol=1e-8)
         ks.append(float(r.x[0])); amps.append(float(np.max(np.abs(a.theta))))
     return np.array(ks), np.array(amps)
 
